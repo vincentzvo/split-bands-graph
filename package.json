@@ -1,0 +1,5 @@
+﻿{
+    "name" : "bands-graph",
+    "private": true,
+    "workspaces": ["server", "client"]
+}
