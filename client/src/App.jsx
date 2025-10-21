@@ -2,21 +2,19 @@ import { useEffect, useMemo, useState } from 'react';
 import { fetchAlbums } from './api';
 import { colorFor } from './colors';
 import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Scatter
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Scatter, ResponsiveContainer
 } from 'recharts';
 
-// Helper: turn "YYYY-MM-DD" → timestamp (in ms)
+// convert YYYY-MM-DD → timestamp (ms)
 const toTimestamp = (dateStr) => {
   if (!dateStr) return null;
   const d = new Date(dateStr);
   return isNaN(d) ? null : d.getTime();
 };
 
-
-/** Tooltip that shows ALBUM name (plus artist, year, rating) */
 function AlbumTooltip({ active, payload }) {
   if (!active || !payload || !payload.length) return null;
-  const d = payload[0].payload; // the hovered datum
+  const d = payload[0].payload;
   return (
     <div style={{
       background: 'white', border: '1px solid #ddd', padding: '8px 10px',
@@ -24,7 +22,7 @@ function AlbumTooltip({ active, payload }) {
     }}>
       <div style={{ fontWeight: 600 }}>{d.name}</div>
       <div style={{ color: '#555' }}>
-        {d.artist_group} • {d.first_release_date || d.year}
+        {d.artist_group} • {d.first_release_date}
       </div>
       <div>Rating: {d.avg_rating}</div>
     </div>
@@ -33,125 +31,162 @@ function AlbumTooltip({ active, payload }) {
 
 export default function App() {
   const [rows, setRows] = useState([]);
-  const [mode, setMode] = useState('beatles1960s'); // 'beatles1960s' | 'all'
+  const [lineType, setLineType] = useState('monotone'); // 'monotone' (curved) | 'linear' (straight)
 
+  useEffect(() => { fetchAlbums().then(setRows).catch(console.error); }, []);
+
+  // add ts (timestamp) for exact X placement
+  const dataset = useMemo(
+    () => rows
+      .filter(r => r.avg_rating != null && (r.first_release_date || r.ts))
+      .map(r => ({ ...r, ts: r.ts ?? toTimestamp(r.first_release_date) }))
+      .filter(r => r.ts != null), // require a real date now
+    [rows]
+  );
+
+  // build unique list of groups (stable: sort by family then name)
+  const groups = useMemo(() => {
+    const m = new Map();
+    for (const r of dataset) {
+      if (!m.has(r.artist_group)) m.set(r.artist_group, r.family);
+    }
+    return Array.from(m.entries())
+      .sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0])); // by family, then name
+  }, [dataset]);
+
+  // visibility map for per-artist toggles
+  const [visible, setVisible] = useState({});
+  // initialize to all visible when groups first load
   useEffect(() => {
-    fetchAlbums().then(setRows).catch(console.error);
-  }, []);
+    if (!groups.length) return;
+    setVisible(prev => {
+      // keep previous choices, default new ones to true
+      const next = { ...prev };
+      for (const [g] of groups) if (!(g in next)) next[g] = true;
+      return next;
+    });
+  }, [groups]);
 
-  // Dataset selection
-  const dataset = useMemo(() => {
-  const data = mode === 'beatles1960s'
-    ? rows.filter(r =>
-        r.artist_group === 'The Beatles' &&
-        typeof r.year === 'number' &&
-        r.year <= 1970 &&
-        r.avg_rating != null
-      )
-    : rows.filter(r => r.year && r.avg_rating != null);
-
-  // add timestamp field (used for x-axis)
-  return data.map(r => ({ ...r, ts: toTimestamp(r.first_release_date) }));
-}, [rows, mode]);
-
-  // Group rows by artist_group for multi-series lines
+  // group rows by artist and sort points by date
   const byGroup = useMemo(() => {
     const m = new Map();
     for (const r of dataset) {
       if (!m.has(r.artist_group)) m.set(r.artist_group, []);
       m.get(r.artist_group).push(r);
     }
-    for (const arr of m.values()) arr.sort((a, b) => a.year - b.year);
+    for (const arr of m.values()) arr.sort((a, b) => a.ts - b.ts);
     return Array.from(m.entries());
   }, [dataset]);
 
   const xDomain = useMemo(() => {
     if (!dataset.length) return ['dataMin', 'dataMax'];
-    const ys = dataset.map(r => r.year);
-    return [Math.min(...ys), Math.max(...ys)];
+    const xs = dataset.map(r => r.ts);
+    return [Math.min(...xs), Math.max(...xs)];
   }, [dataset]);
 
+  const toggle = (name) => setVisible(v => ({ ...v, [name]: !v[name] }));
+
   return (
-    <div style={{ padding: 24, fontFamily: 'Inter, system-ui, sans-serif' }}>
-      <h1 style={{ marginBottom: 8 }}>Beatles & Solo Discography — Ratings Over Time</h1>
-      <p style={{ marginTop: 0, color: '#555' }}>
-        Rating (y-axis) vs Year (x-axis). Beatles = black; related groups share a shade.
+    <div style={{ padding: 16, height: '90vh', boxSizing: 'border-box', fontFamily: 'Inter, system-ui, sans-serif' }}>
+      <h1 style={{ margin: '0 0 6px' }}>Beatles & Solo Discography — Ratings Over Time</h1>
+      <p style={{ margin: 0, color: '#555' }}>
+        Rating (y-axis) vs release date (x-axis). Beatles = black; related groups share a shade.
       </p>
 
-      {/* Mode toggle */}
-      <div style={{ marginBottom: 12 }}>
+      {/* Per-artist toggles */}
+      <div style={{ margin: '12px 0', display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        {groups.map(([name, family]) => (
+          <button
+            key={name}
+            onClick={() => toggle(name)}
+            title={name}
+            style={{
+              padding: '6px 10px',
+              background: visible[name] ? colorFor(name, family) : '#f2f2f2',
+              color: visible[name] ? '#fff' : '#111',
+              border: '1px solid #ddd',
+              borderRadius: 6,
+              cursor: 'pointer'
+            }}
+          >
+            {name}
+          </button>
+        ))}
+
+        {/* Line style toggle */}
+        <span style={{ marginLeft: 12, alignSelf: 'center', color: '#555' }}>Line style:</span>
         <button
-          onClick={() => setMode('beatles1960s')}
-          style={{
-            marginRight: 8, padding: '6px 10px',
-            background: mode === 'beatles1960s' ? '#111' : '#f2f2f2',
-            color: mode === 'beatles1960s' ? 'white' : '#111',
-            border: '1px solid #ddd', borderRadius: 6, cursor: 'pointer'
-          }}
-        >
-          Beatles only (≤ 1970)
-        </button>
-        <button
-          onClick={() => setMode('all')}
+          onClick={() => setLineType('monotone')}
           style={{
             padding: '6px 10px',
-            background: mode === 'all' ? '#111' : '#f2f2f2',
-            color: mode === 'all' ? 'white' : '#111',
+            background: lineType === 'monotone' ? '#111' : '#f2f2f2',
+            color: lineType === 'monotone' ? 'white' : '#111',
             border: '1px solid #ddd', borderRadius: 6, cursor: 'pointer'
           }}
-        >
-          Show all artists
-        </button>
+        >Curved</button>
+        <button
+          onClick={() => setLineType('linear')}
+          style={{
+            padding: '6px 10px',
+            background: lineType === 'linear' ? '#111' : '#f2f2f2',
+            color: lineType === 'linear' ? 'white' : '#111',
+            border: '1px solid #ddd', borderRadius: 6, cursor: 'pointer'
+          }}
+        >Straight</button>
       </div>
 
-      <LineChart width={1100} height={600}>
-        <CartesianGrid strokeDasharray="3 3" />
-        <XAxis
-          type="number"
-          dataKey="ts"
-          domain={['dataMin', 'dataMax']}
-          tickFormatter={(ts) => {
-            const d = new Date(ts);
-            return d.getFullYear();
-          }}
-          label={{ value: 'Year', position: 'insideBottom', offset: -5 }}
-        />
+      {/* Full-screen-ish chart */}
+      <div style={{ height: '80vh' }}>
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart>
+            <CartesianGrid strokeDasharray="3 3" />
+            <XAxis
+              type="number"
+              dataKey="ts"
+              domain={xDomain}
+              tickFormatter={(ts) => new Date(ts).getFullYear()}
+              label={{ value: 'Year', position: 'insideBottom', offset: -5 }}
+            />
+            <YAxis
+              type="number"
+              domain={[1, 5]}           // your requested scale
+              tickCount={9}
+              label={{ value: 'Rating', angle: -90, position: 'insideLeft' }}
+            />
+            <Tooltip content={<AlbumTooltip />} />
+            <Legend />
 
-        <YAxis
-          type="number"
-          domain={[0, 5]}
-          label={{ value: 'Rating', angle: -90, position: 'insideLeft' }}
-        />
-        <Tooltip content={<AlbumTooltip />} />
-        <Legend />
+            {/* Dots only; prevent Scatter from creating legend entries */}
+            {byGroup.filter(([name]) => visible[name]).map(([name, data]) => (
+              <Scatter
+                key={`dots-${name}`}
+                name={name}
+                data={data}
+                dataKey="avg_rating"
+                fill={colorFor(name, data[0]?.family)}
+                shape="circle"
+                legendType="none"    // 👈 stops duplicate legend labels
+              />
+            ))}
 
-        {byGroup.map(([groupName, data]) => (
-          <Scatter
-            key={`dots-${groupName}`}
-            name={groupName}
-            data={data}
-            dataKey="avg_rating"
-            fill={colorFor(groupName, data[0]?.family)}
-            shape="circle"
-            line={{ stroke: colorFor(groupName, data[0]?.family) }}
-          />
-        ))}
+            {/* One set of lines; these create the SINGLE legend entry per group */}
+            {byGroup.filter(([name]) => visible[name]).map(([name, data]) => (
+              <Line
+                key={`line-${name}`}
+                name={name}
+                data={data}
+                type={lineType}       // 'monotone' or 'linear'
+                dataKey="avg_rating"
+                stroke={colorFor(name, data[0]?.family)}
+                dot={false}
+                isAnimationActive={false}
+              />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
 
-        {byGroup.map(([groupName, data]) => (
-          <Line
-            key={`line-${groupName}`}
-            name={groupName}
-            data={data}
-            type="monotone"
-            dataKey="avg_rating"
-            stroke={colorFor(groupName, data[0]?.family)}
-            dot={false}
-            isAnimationActive={false}
-          />
-        ))}
-      </LineChart>
-
-      <div style={{ marginTop: 16 }}>
+      <div style={{ marginTop: 8 }}>
         <a
           href={(import.meta.env.VITE_API_URL || 'http://localhost:5175') + '/api/csv'}
           target="_blank"
